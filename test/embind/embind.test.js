@@ -593,6 +593,24 @@ module({
             assert.equal(0, cm.count_emval_handles());
         });
 
+        test("val::call forwards move-only args and lvalue policies", function() {
+            var receiver = {
+                takeUnique: function(s) {
+                    var m = s.member;
+                    s.delete();
+                    return m;
+                },
+                takeUniqueWithPtr: function(s, ptr) {
+                    var sum = s.member + ptr.member;
+                    s.delete();
+                    return sum;
+                },
+            };
+            // takeUnique(7) + takeUniqueWithPtr(7+7=14)
+            assert.equal(21, cm.emval_test_forward_args(receiver));
+            assert.equal(0, cm.count_emval_handles());
+        });
+
         test("void return converts to undefined", function() {
             assert.equal(undefined, cm.emval_test_return_void());
         });

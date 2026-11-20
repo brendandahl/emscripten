@@ -1461,6 +1461,18 @@ void emval_test_deleted_val_arg(val callback, val obj) {
 }
 #endif
 
+int emval_test_forward_args(val receiver) {
+  SmallClass small;
+  // Pass policy as a const lvalue (rather than a temporary `allow_raw_pointers()`)
+  // to verify val::internalCall decays Args when detecting and filtering policies.
+  const auto lvalue_policy = allow_raw_pointers();
+  int sum = 0;
+  // Move-only unique_ptr forwarding on both fast path and Filter policy path
+  sum += receiver.call<int>("takeUnique", std::make_unique<SmallClass>());
+  sum += receiver.call<int>("takeUniqueWithPtr", std::make_unique<SmallClass>(), &small, lvalue_policy);
+  return sum;
+}
+
 val embind_test_getglobal() {
   return val::global();
 }
@@ -2555,6 +2567,7 @@ EMSCRIPTEN_BINDINGS(tests) {
   register_map<int, std::string, std::greater<int>>("IntStringMapGreater");
   function("embind_test_get_int_string_greater_map", embind_test_get_int_string_greater_map);
 
+  function("emval_test_forward_args", &emval_test_forward_args);
   function("embind_test_getglobal", &embind_test_getglobal);
 
   function("embind_test_new_Object", &embind_test_new_Object);

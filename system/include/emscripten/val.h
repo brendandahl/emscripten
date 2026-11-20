@@ -283,6 +283,18 @@ inline void recordEmvalInvokerDescriptor() {
   emitInvokerDescriptor<ArgCount, 'v', kind, returns>();
 }
 
+template<typename T>
+inline constexpr bool isConstRefWireArg = false;
+
+template<typename T>
+inline constexpr bool isConstRefWireArg<std::basic_string<T>> = true;
+
+template<typename T>
+inline constexpr bool isConstRefWireArg<memory_view<T>> = true;
+
+template<>
+inline constexpr bool isConstRefWireArg<clamped_memory_view> = true;
+
 } // end namespace internal
 
 #define EMSCRIPTEN_SYMBOL(name)                                         \
@@ -372,7 +384,7 @@ public:
   explicit val(T&& value, Policies...) {
     using namespace internal;
 
-    new (this) val(internalCallWithPolicy<EM_INVOKER_KIND::CAST, WithPolicies<Policies...>, val>(nullptr, nullptr, std::forward<T>(value)));
+    new (this) val(internalCallWithPolicy<EM_INVOKER_KIND::CAST, WithPolicies<Policies...>, val>(nullptr, nullptr, forwardArg(std::forward<T>(value))));
   }
 
   val() : val(EM_VAL(internal::_EMVAL_UNDEFINED)) {}
@@ -602,17 +614,40 @@ private:
   template<typename WrapperType>
   friend val internal::wrapped_extend(const std::string& , const val& );
 
+  template<typename T>
+  EMSCRIPTEN_ALWAYS_INLINE static decltype(auto) forwardArg(T&& arg) {
+    using Base = std::remove_const_t<std::remove_reference_t<T>>;
+    if constexpr (!std::is_volatile<Base>::value &&
+                  (std::is_base_of<val, Base>::value ||
+                   std::is_arithmetic<Base>::value ||
+                   std::is_enum<Base>::value ||
+                   std::is_pointer<Base>::value ||
+                   internal::isConstRefWireArg<Base>)) {
+      // Normalize value categories to const Base& for types that are borrowed
+      // or read via const& / by value so lvalues, const lvalues, and rvalues
+      // share a single internalCallWithPolicy instantiation and thread_local
+      // EM_INVOKER slot.
+      return static_cast<const Base&>(arg);
+    } else {
+      return std::forward<T>(arg);
+    }
+  }
+
   template<internal::EM_INVOKER_KIND Kind, typename Ret, typename... Args>
   static Ret internalCall(EM_VAL handle, const char *methodName, Args&&... args) {
     using namespace internal;
-    using Policy = WithPolicies<FilterTypes<isPolicy, Args...>>;
-    auto filteredArgs = Filter<isNotPolicy>(args...);
-    return std::apply(
-        [&](auto&&... actualArgs) -> decltype(auto) {
-          return internalCallWithPolicy<Kind, Policy, Ret>(handle, methodName, std::forward<decltype(actualArgs)>(actualArgs)...);
-        },
-        filteredArgs
-    );
+    if constexpr (!isPolicy<std::decay_t<Args>...>::value) {
+      return internalCallWithPolicy<Kind, WithPolicies<>, Ret>(handle, methodName, forwardArg(std::forward<Args>(args))...);
+    } else {
+      using Policy = WithPolicies<FilterTypes<isPolicy, std::decay_t<Args>...>>;
+      auto filteredArgs = Filter<isNotPolicy>(std::forward<Args>(args)...);
+      return std::apply(
+          [&](auto&&... actualArgs) -> decltype(auto) {
+            return internalCallWithPolicy<Kind, Policy, Ret>(handle, methodName, forwardArg(std::forward<decltype(actualArgs)>(actualArgs))...);
+          },
+          std::move(filteredArgs)
+      );
+    }
   }
 
   template<internal::EM_INVOKER_KIND Kind, typename Policy, typename Ret, typename... Args>
